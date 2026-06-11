@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>腳踏車摩擦力教學動畫</title>
+<style>
+  body{
+    margin:0; padding:18px 10px 30px;
+    background:#ffffff;
+    font-family:"Microsoft JhengHei","PingFang TC","Heiti TC",sans-serif;
+    display:flex; flex-direction:column; align-items:center;
+  }
+  h1{
+    font-size:34px; margin:4px 0 14px; color:#222; letter-spacing:2px;
+  }
+  .controls{
+    display:flex; gap:16px; margin-bottom:10px; flex-wrap:wrap; justify-content:center;
+  }
+  .controls button{
+    font-size:24px; font-weight:bold; font-family:inherit;
+    padding:10px 32px; border-radius:12px; cursor:pointer;
+    border:3px solid #455a64; background:#fff; color:#37474f;
+  }
+  .controls button.active{
+    background:#00796b; border-color:#00796b; color:#fff;
+  }
+  #btnPlay{ background:#00796b; border-color:#00796b; color:#fff; min-width:180px; }
+  canvas{
+    max-width:100%; height:auto; display:block;
+  }
+  .explain{
+    max-width:1100px; margin-top:14px; font-size:22px; line-height:1.7;
+  }
+  .explain p{ margin:6px 0; }
+  .explain .rear{ color:#b71c1c; font-weight:bold; }
+  .explain .front{ color:#0d47a1; font-weight:bold; }
+  .explain .axle{ color:#6a1b9a; font-weight:bold; }
+</style>
+</head>
+<body>
+
+<h1>腳踏車的摩擦力：驅動輪 vs 從動輪</h1>
+
+<div class="controls">
+  <button id="btnPlay">⏸ 暫停</button>
+  <button id="btnSlow">慢速</button>
+  <button id="btnNormal" class="active">正常速度</button>
+</div>
+
+<canvas id="cv"></canvas>
+
+<div class="explain">
+  <p><span class="rear">● 後輪（驅動輪）：</span>鏈條帶動後輪，輪面向「後」推地面 → 地面回推「向前的摩擦力」，這就是腳踏車前進的動力。</p>
+  <p><span class="front">● 前輪（從動輪）：</span>被車架推著前進，接地點有向「前」滑動的趨勢 → 地面給它「向後的摩擦力」，讓前輪跟著滾動。</p>
+  <p><span class="axle">● 車軸上的力（紫色箭頭）：</span>後輪向前推著車架走，車架同時把後輪軸往「後」拉；車架再把前輪軸往「前」推，前輪才跟著走。</p>
+</div>
+
+<script>
+(function(){
+  const W = 1150, H = 580;
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = W * dpr; cv.height = H * dpr;
+  cv.style.width = W + 'px';
+  ctx.scale(dpr, dpr);
+
+  // ===== 幾何設定 =====
+  const RW = {x:300, y:330, r:105};      // 後輪
+  const FW = {x:780, y:330, r:105};      // 前輪
+  const BB = {x:478, y:342};             // 五通（曲柄軸心）
+  const RING_R = 46;                     // 前大齒盤半徑
+  const SPR_R  = 21;                     // 後輪齒盤半徑
+  const CRANK  = 70;                     // 曲柄長
+  const GROUND = RW.y + RW.r;            // 地面 y = 435
+  const RATIO = RING_R / SPR_R;          // 傳動比
+  const CRANK_SPEED = 1.5;               // 正常速度：曲柄角速度 rad/s
+
+  // 鏈條外公切線（一次算好，幾何固定）
+  const dx = BB.x - RW.x, dy = BB.y - RW.y;
+  const dist = Math.hypot(dx, dy);
+  const base = Math.atan2(dy, dx);
+  const psi = Math.acos((SPR_R - RING_R) / dist);
+  const aUp = base - psi, aLow = base + psi;
+  const pt = (c, r, a) => [c.x + r*Math.cos(a), c.y + r*Math.sin(a)];
+
+  // ===== 狀態 =====
+  let playing = true;
+  let speedFactor = 1;
+  let crank = 0;
+  let last = null;
+
+  // ===== 控制按鈕 =====
+  const btnPlay = document.getElementById('btnPlay');
+  const btnSlow = document.getElementById('btnSlow');
+  const btnNormal = document.getElementById('btnNormal');
+  btnPlay.onclick = () => {
+    playing = !playing;
+    btnPlay.textContent = playing ? '⏸ 暫停' : '▶ 播放';
+  };
+  btnSlow.onclick = () => {
+    speedFactor = 0.35;
+    btnSlow.classList.add('active'); btnNormal.classList.remove('active');
+  };
+  btnNormal.onclick = () => {
+    speedFactor = 1;
+    btnNormal.classList.add('active'); btnSlow.classList.remove('active');
+  };
+
+  // ===== 繪圖小工具 =====
+  function arrow(x1, y1, x2, y2, color, w, dashed){
+    ctx.save();
+    ctx.strokeStyle = color; ctx.fillStyle = color;
+    ctx.lineWidth = w; ctx.lineCap = 'round';
+    if (dashed) ctx.setLineDash([12, 9]);
+    const ang = Math.atan2(y2 - y1, x2 - x1);
+    const hl = w * 3;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2 - hl*0.8*Math.cos(ang), y2 - hl*0.8*Math.sin(ang));
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - hl*Math.cos(ang - 0.45), y2 - hl*Math.sin(ang - 0.45));
+    ctx.lineTo(x2 - hl*Math.cos(ang + 0.45), y2 - hl*Math.sin(ang + 0.45));
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  function label(text, x, y, color, size, weight){
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.font = (weight || 'bold') + ' ' + size + 'px "Microsoft JhengHei","PingFang TC",sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, x, y);
+    ctx.restore();
+  }
+
+  function pill(text, x, y, bg, border){
+    ctx.save();
+    ctx.font = 'bold 26px "Microsoft JhengHei","PingFang TC",sans-serif';
+    const w = ctx.measureText(text).width + 36, h = 42;
+    ctx.fillStyle = bg; ctx.strokeStyle = border; ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(x - w/2, y - h/2, w, h, 12);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = border;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, x, y + 1);
+    ctx.restore();
+  }
+
+  function wheel(c, angle){
+    // 輪胎
+    ctx.strokeStyle = '#263238'; ctx.lineWidth = 11;
+    ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI*2); ctx.stroke();
+    // 輪框
+    ctx.strokeStyle = '#90a4ae'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(c.x, c.y, c.r - 9, 0, Math.PI*2); ctx.stroke();
+    // 輻條
+    ctx.strokeStyle = '#78909c'; ctx.lineWidth = 2.5;
+    for (let i = 0; i < 8; i++){
+      const a = angle + i * Math.PI / 4;
+      ctx.beginPath();
+      ctx.moveTo(c.x, c.y);
+      ctx.lineTo(c.x + (c.r - 10)*Math.cos(a), c.y + (c.r - 10)*Math.sin(a));
+      ctx.stroke();
+    }
+    // 轉動標記點（看得出輪子在轉）
+    const mx = c.x + (c.r - 16)*Math.cos(angle), my = c.y + (c.r - 16)*Math.sin(angle);
+    ctx.fillStyle = '#ff8f00';
+    ctx.beginPath(); ctx.arc(mx, my, 7, 0, Math.PI*2); ctx.fill();
+    // 軸心
+    ctx.fillStyle = '#37474f';
+    ctx.beginPath(); ctx.arc(c.x, c.y, 7, 0, Math.PI*2); ctx.fill();
+  }
+
+  function draw(){
+    const wheelAngle = crank * RATIO;          // 後輪、前輪轉角
+    const bikeDist = wheelAngle * RW.r;        // 前進距離（地面相對後退）
+
+    ctx.clearRect(0, 0, W, H);
+
+    // ===== 地面 =====
+    ctx.strokeStyle = '#424242'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(0, GROUND); ctx.lineTo(W, GROUND); ctx.stroke();
+    // 移動的地面刻紋（呈現車在前進）
+    ctx.strokeStyle = '#9e9e9e'; ctx.lineWidth = 3;
+    const step = 55;
+    let off = -(bikeDist % step);
+    for (let x = off; x < W + step; x += step){
+      ctx.beginPath();
+      ctx.moveTo(x, GROUND + 4);
+      ctx.lineTo(x - 13, GROUND + 15);
+      ctx.stroke();
+    }
+
+    // ===== 行進方向 =====
+    arrow(900, 72, 1080, 72, '#2e7d32', 9, false);
+    label('行進方向', 985, 35, '#2e7d32', 28);
+
+    // ===== 車輪 =====
+    wheel(RW, wheelAngle);
+    wheel(FW, wheelAngle);
+
+    // ===== 車架 =====
+    ctx.strokeStyle = '#00796b'; ctx.lineCap = 'round';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    // 後下叉
+    ctx.moveTo(RW.x, RW.y); ctx.lineTo(BB.x, BB.y);
+    // 後上叉
+    ctx.moveTo(RW.x, RW.y); ctx.lineTo(448, 212);
+    // 座管
+    ctx.moveTo(BB.x, BB.y); ctx.lineTo(442, 200);
+    // 上管
+    ctx.moveTo(448, 212); ctx.lineTo(688, 206);
+    // 下管
+    ctx.moveTo(706, 256); ctx.lineTo(BB.x, BB.y);
+    // 頭管
+    ctx.moveTo(688, 200); ctx.lineTo(712, 262);
+    // 前叉
+    ctx.moveTo(712, 262); ctx.lineTo(FW.x, FW.y);
+    ctx.stroke();
+    // 座墊
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = '#37474f';
+    ctx.beginPath(); ctx.moveTo(408, 190); ctx.lineTo(468, 190); ctx.stroke();
+    // 把手
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(688, 200); ctx.lineTo(678, 172); ctx.lineTo(640, 168);
+    ctx.stroke();
+
+    // ===== 後齒盤（與後輪同軸、同步轉動）=====
+    ctx.fillStyle = '#b0bec5'; ctx.strokeStyle = '#546e7a'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(RW.x, RW.y, SPR_R, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = '#37474f'; ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(RW.x, RW.y);
+    ctx.lineTo(RW.x + (SPR_R-4)*Math.cos(wheelAngle), RW.y + (SPR_R-4)*Math.sin(wheelAngle));
+    ctx.stroke();
+
+    // ===== 遠側曲柄（畫在鏈條後面）=====
+    const farA = crank + Math.PI;
+    const fpx = BB.x + CRANK*Math.cos(farA), fpy = BB.y + CRANK*Math.sin(farA);
+    ctx.strokeStyle = '#b0bec5'; ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.moveTo(BB.x, BB.y); ctx.lineTo(fpx, fpy); ctx.stroke();
+    ctx.fillStyle = '#cfd8dc';
+    ctx.beginPath(); ctx.roundRect(fpx - 22, fpy - 6, 44, 12, 5); ctx.fill();
+
+    // ===== 鏈條 =====
+    function chainPath(){
+      ctx.beginPath();
+      const [x1, y1] = pt(BB, RING_R, aUp);
+      ctx.moveTo(x1, y1);
+      ctx.arc(BB.x, BB.y, RING_R, aUp, aLow, false);   // 繞大齒盤前側
+      const [x3, y3] = pt(RW, SPR_R, aLow);
+      ctx.lineTo(x3, y3);                               // 下段鏈條（向後移動）
+      ctx.arc(RW.x, RW.y, SPR_R, aLow, aUp, false);    // 繞後齒盤後側
+      ctx.closePath();                                  // 上段鏈條（向前移動）
+    }
+    // 鏈條底色
+    chainPath();
+    ctx.strokeStyle = '#bdbdbd'; ctx.lineWidth = 7; ctx.stroke();
+    // 鏈節（虛線隨傳動方向移動）
+    chainPath();
+    ctx.strokeStyle = '#424242'; ctx.lineWidth = 7;
+    ctx.setLineDash([10, 8]);
+    ctx.lineDashOffset = -((crank * RING_R) % 18);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // ===== 前大齒盤 =====
+    ctx.strokeStyle = '#455a64'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.arc(BB.x, BB.y, RING_R, 0, Math.PI*2); ctx.stroke();
+    ctx.strokeStyle = '#90a4ae'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(BB.x, BB.y, RING_R - 10, 0, Math.PI*2); ctx.stroke();
+    // 齒盤轉動標記
+    ctx.fillStyle = '#ff8f00';
+    ctx.beginPath();
+    ctx.arc(BB.x + (RING_R-5)*Math.cos(crank + 1.2), BB.y + (RING_R-5)*Math.sin(crank + 1.2), 5, 0, Math.PI*2);
+    ctx.fill();
+
+    // ===== 近側曲柄與踏板 =====
+    const npx = BB.x + CRANK*Math.cos(crank), npy = BB.y + CRANK*Math.sin(crank);
+    ctx.strokeStyle = '#37474f'; ctx.lineWidth = 9; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(BB.x, BB.y); ctx.lineTo(npx, npy); ctx.stroke();
+    ctx.fillStyle = '#212121';
+    ctx.beginPath(); ctx.roundRect(npx - 24, npy - 7, 48, 14, 6); ctx.fill();
+    // 曲柄軸心
+    ctx.fillStyle = '#263238';
+    ctx.beginPath(); ctx.arc(BB.x, BB.y, 8, 0, Math.PI*2); ctx.fill();
+
+    // ===== 輪子標籤 =====
+    pill('後輪：驅動輪', RW.x, 162, '#ffebee', '#c62828');
+    pill('前輪：從動輪', FW.x, 162, '#e3f2fd', '#1565c0');
+
+    // ===== 車軸受力（紫色箭頭，從軸心發出）=====
+    // 受力點：軸心上的紫色圓點
+    ctx.fillStyle = '#7b1fa2';
+    ctx.beginPath(); ctx.arc(RW.x, RW.y, 10, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(FW.x, FW.y, 10, 0, Math.PI*2); ctx.fill();
+    arrow(RW.x, RW.y, RW.x - 130, RW.y, '#7b1fa2', 8, false);
+    pill('車架的力 ←（往後）', RW.x - 135, RW.y + 45, '#f3e5f5', '#6a1b9a');
+    arrow(FW.x, FW.y, FW.x + 130, FW.y, '#7b1fa2', 8, false);
+    pill('車架的力 →（往前）', FW.x + 115, FW.y + 45, '#f3e5f5', '#6a1b9a');
+
+    // ===== 接地點 =====
+    ctx.fillStyle = '#000';
+    ctx.beginPath(); ctx.arc(RW.x, GROUND, 6, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(FW.x, GROUND, 6, 0, Math.PI*2); ctx.fill();
+
+    // ===== 後輪：摩擦力與趨勢 =====
+    arrow(RW.x, 462, RW.x + 150, 462, '#d32f2f', 10, false);
+    label('摩擦力 →（往前）', RW.x + 40, 500, '#d32f2f', 26);
+    arrow(RW.x, 530, RW.x - 110, 530, '#9e9e9e', 5, true);
+    label('輪子趨勢：往後', RW.x - 40, 560, '#757575', 21);
+
+    // ===== 前輪：摩擦力與趨勢 =====
+    arrow(FW.x, 462, FW.x - 150, 462, '#1565c0', 10, false);
+    label('摩擦力 ←（往後）', FW.x - 40, 500, '#1565c0', 26);
+    arrow(FW.x, 530, FW.x + 110, 530, '#9e9e9e', 5, true);
+    label('輪子趨勢：往前', FW.x + 40, 560, '#757575', 21);
+  }
+
+  function frame(t){
+    if (last === null) last = t;
+    const dt = Math.min((t - last) / 1000, 0.05);
+    last = t;
+    if (playing) crank += CRANK_SPEED * speedFactor * dt;
+    draw();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
